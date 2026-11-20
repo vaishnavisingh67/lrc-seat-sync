@@ -1,0 +1,9 @@
+spot_id,zone,status,student_id,checkin_time,break_start,flag_time
+A1,Quiet Zone,free,,,,
+A2,Quiet Zone,free,,,,
+A3,Quiet Zone,free,,,,
+A4,Quiet Zone,free,,,,
+B1,Group Zone,flagged,6,2026-11-19 14:35,2026-11-19 14:47,2026-11-19 15:18
+B2,Group Zone,free,,,,
+B3,Group Zone,free,,,,
+B4,Group Zone,free,,,,
