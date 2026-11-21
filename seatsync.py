@@ -266,13 +266,16 @@ def free_spot(spot):
 # ------------------------------------------------------------
 #  STAFF OPTIONS
 # ------------------------------------------------------------
-def scan_for_abandoned(spots):
+def flag_overdue_spots(spots):
     """
-    Look at every spot that is on break. If the student has been
-    away longer than the break limit, flag the spot.
+    Look at every spot that is on break. If the student has been away
+    longer than the break limit, flag the spot. Return how many spots
+    were newly flagged.
+
+    This runs AUTOMATICALLY every time the menu is about to be shown,
+    so a spot is flagged the moment anyone uses the system after the
+    limit has passed. Staff do not have to remember to do it.
     """
-    if not staff_login():
-        return
     found_new = 0
     for spot_id in spots:
         spot = spots[spot_id]
@@ -285,6 +288,14 @@ def scan_for_abandoned(spots):
                 print(f"WARNING: Spot {spot_id} flagged. Student {spot['student_id']} "
                       f"has been away {int(away)} minutes.")
                 found_new += 1
+    return found_new
+
+
+def scan_for_abandoned(spots):
+    """Staff option: run the check on demand and list all flagged spots."""
+    if not staff_login():
+        return
+    found_new = flag_overdue_spots(spots)
     if found_new == 0:
         print("Scan complete: no new abandoned spots.")
 
@@ -443,7 +454,7 @@ def show_menu():
     print("3. Step away")
     print("4. Return from break")
     print("5. Check out")
-    print("6. Scan for abandoned spots   (staff)")
+    print("6. Scan for abandoned spots   (staff, also runs automatically)")
     print("7. Release flagged spot       (staff)")
     print("8. Usage report               (staff)")
     print("9. Exit")
@@ -456,6 +467,7 @@ def main():
         return                      # file problem: stop safely
 
     while True:
+        flag_overdue_spots(spots)   # automatic check, before every menu
         show_menu()
         choice = input("Enter your choice: ").strip()
 
