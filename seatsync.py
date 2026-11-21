@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 SPOTS_FILE = "spots.csv"
 LOG_FILE = "usage_log.csv"
 REPORT_FILE = "usage_report.txt"
-TIME_FORMAT = "%Y-%m-%d %H:%M"
+TIME_FORMAT = "%Y-%m-%d %H:%M"      # how times are saved in the CSV files
 STAFF_PIN = "1234"
 
 # The three numbers below can change while the program runs (see option 10).
