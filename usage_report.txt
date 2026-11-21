@@ -1,0 +1,10 @@
+LRC USAGE REPORT
+================
+Events in log:   771
+Total check-ins: 351
+Busiest hour:    10:00  (68 check-ins)
+Busiest zone:    Quiet Zone  (258 check-ins)
+Top 3 hours:     10:00, 14:00, 11:00
+Average stay:    1 h 46 min
+Spots flagged:   33
+Spots released:  33
