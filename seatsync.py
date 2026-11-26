@@ -4,6 +4,8 @@
 #
 #  What it does:
 #    - Students check in to a study spot, step away, return, check out
+#    - Group Zone spots are booked by one group leader, who also enters
+#      the number of people in the group
 #    - Staff scan for spots left unattended too long, then release them
 #    - Every event is saved in usage_log.csv
 #    - Staff can view a usage report (peak hour, busiest zone, average stay)
@@ -24,26 +26,46 @@ from datetime import datetime, timedelta
 SPOTS_FILE = "spots.csv"
 LOG_FILE = "usage_log.csv"
 REPORT_FILE = "usage_report.txt"
-TIME_FORMAT = "%Y-%m-%d %H:%M"      # how times are saved in the CSV files
-STAFF_PIN = "1234"
+TIME_FORMAT = "%Y-%m-%d %H:%M"
+STAFF_PIN = "1221"  # change this to a new PIN before using the program in real life
 
-# The three numbers below can change while the program runs (see option 10).
+# Group Zone rules.
+#   A Group Zone spot is a table booked by ONE student (the group leader).
+#   The leader also says how many people will sit there (including themselves).
+#   The break and flag rules apply to the whole table, using the leader's ID.
+GROUP_ZONE = "Group Zone"
+MIN_GROUP_SIZE = 2
+MAX_GROUP_SIZE = 6
+
+# The three numbers below can change while the program runs.
 #   break_limit  : minutes a student may be on break before the spot is flagged
+#                  (staff can change it with option 11)
 #   grace_period : minutes a flagged spot waits before staff may release it
-#   clock_offset : minutes added to the real clock (used only for demos)
+#                  (staff can change it with option 11)
+#   clock_offset : minutes added to the real clock (option 10, used only for demos)
+#
+# NOTE: because the log uses the same clock, events saved after option 10 carry
+# the shifted ("demo") time, not the real time.
 settings = {"break_limit": 30, "grace_period": 5, "clock_offset": 0}
 
 # Column names of spots.csv
 FIELDS = ["spot_id", "zone", "status", "student_id",
-          "checkin_time", "break_start", "flag_time"]
+          "checkin_time", "break_start", "flag_time", "group_size"]
+
+# Column names used by the earlier version (no group_size column).
+# An old spots.csv with these columns is still accepted and upgraded.
+OLD_FIELDS = FIELDS[:-1]
+
+# The only statuses a spot can have
+VALID_STATUSES = ["free", "occupied", "on_break", "flagged"]
 
 # Used only the first time, when spots.csv does not exist yet.
 # Change the zone names to match the real LRC.
 DEFAULT_SPOTS = [
     ("A1", "Quiet Zone"), ("A2", "Quiet Zone"),
     ("A3", "Quiet Zone"), ("A4", "Quiet Zone"),
-    ("B1", "Group Zone"), ("B2", "Group Zone"),
-    ("B3", "Group Zone"), ("B4", "Group Zone"),
+    ("B1", GROUP_ZONE), ("B2", GROUP_ZONE),
+    ("B3", GROUP_ZONE), ("B4", GROUP_ZONE),
 ]
 
 
@@ -67,6 +89,15 @@ def minutes_since(text):
     return (now() - start).total_seconds() / 60
 
 
+def is_valid_time(text):
+    """True if 'text' is a time saved in TIME_FORMAT."""
+    try:
+        datetime.strptime(text, TIME_FORMAT)
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
 # ------------------------------------------------------------
 #  FILE HANDLING
 # ------------------------------------------------------------
@@ -82,22 +113,47 @@ def save_spots(spots):
         print("Error: could not save spots.csv. Is the file open in another program?")
 
 
+def row_is_valid(row):
+    """
+    Check one row of spots.csv before the program trusts it.
+    A hand-edited file with a blank or badly formatted time would
+    otherwise crash the program later, inside minutes_since().
+    """
+    for field in FIELDS:
+        if row[field] is None:              # row has fewer columns than expected
+            return False
+    if row["status"] not in VALID_STATUSES:
+        return False
+    if row["status"] == "on_break" and not is_valid_time(row["break_start"]):
+        return False
+    if row["status"] == "flagged" and not is_valid_time(row["flag_time"]):
+        return False
+    if row["group_size"] != "" and not row["group_size"].isdecimal():
+        return False                        # group size must be blank or a number
+    return True
+
+
 def load_spots():
     """Read spots.csv into a dictionary. Create it if it does not exist."""
     spots = {}
     try:
         with open(SPOTS_FILE, newline="") as file:
             reader = csv.DictReader(file)
-            if reader.fieldnames != FIELDS:     # wrong or missing column names
-                raise KeyError("columns")
+            old_format = (reader.fieldnames == OLD_FIELDS)
+            if reader.fieldnames != FIELDS and not old_format:
+                raise KeyError("columns")       # wrong or missing column names
             for row in reader:
+                if old_format:                  # upgrade an old file: no group yet
+                    row["group_size"] = ""
+                if not row_is_valid(row):       # bad status or bad time value
+                    raise KeyError("row")
                 spots[row["spot_id"]] = row
     except FileNotFoundError:
         print("spots.csv not found. Creating a new one with default spots.")
         for spot_id, zone in DEFAULT_SPOTS:
             spots[spot_id] = {"spot_id": spot_id, "zone": zone, "status": "free",
                               "student_id": "", "checkin_time": "",
-                              "break_start": "", "flag_time": ""}
+                              "break_start": "", "flag_time": "", "group_size": ""}
         save_spots(spots)
     except (KeyError, OSError):
         print("Error: spots.csv is damaged or unreadable. Fix or delete it and try again.")
@@ -125,10 +181,13 @@ def log_event(student_id, spot_id, zone, action):
 #  INPUT HELPERS  (always check input before using it)
 # ------------------------------------------------------------
 def ask_student_id():
-    """Ask for a student ID. Return None if it is not made of digits."""
-    student_id = input("Enter student ID: ").strip()
-    if not student_id.isdigit():
-        print("Error: Student ID must contain digits only.")
+    """Ask for a student ID. Return None if invalid."""
+    student_id = input("Enter student ID: ").strip().upper().replace(" ", "")
+    if not (student_id.isalnum()
+            and student_id[0].isalpha()
+            and student_id[-4:].isdecimal()
+            and len(student_id) == 11):
+        print("Error: Invalid student ID.")
         return None
     return student_id
 
@@ -140,6 +199,27 @@ def ask_spot_id(spots):
         print("Error: That spot does not exist.")
         return None
     return spot_id
+
+
+def ask_whole_number(question, minimum, maximum=None):
+    """
+    Ask a question that needs a whole number >= minimum
+    (and <= maximum, if a maximum is given).
+    Return the number, or None if the answer is not valid.
+    (isdecimal is used because it accepts only characters that int() can convert.)
+    """
+    text = input(question).strip()
+    if not text.isdecimal():
+        print("Error: Please enter a whole number.")
+        return None
+    number = int(text)
+    if number < minimum:
+        print(f"Error: The number must be at least {minimum}.")
+        return None
+    if maximum is not None and number > maximum:
+        print(f"Error: The number must be at most {maximum}.")
+        return None
+    return number
 
 
 def student_has_spot(spots, student_id):
@@ -185,16 +265,24 @@ def staff_login():
 #  STUDENT OPTIONS
 # ------------------------------------------------------------
 def view_spots(spots):
-    """Show every spot with its zone, status and student."""
+    """Show every spot with its zone, status, student and group size."""
     print("\n--- LRC STUDY SPOTS ---")
-    print(f"{'Spot':<6}{'Zone':<14}{'Status':<11}{'Student'}")
+    print(f"{'Spot':<6}{'Zone':<14}{'Status':<11}{'Student':<13}{'Group'}")
     for spot_id in spots:
         spot = spots[spot_id]
-        print(f"{spot_id:<6}{spot['zone']:<14}{spot['status']:<11}{spot['student_id']}")
+        group = ""
+        if spot["group_size"] != "":
+            group = spot["group_size"] + " people"
+        print(f"{spot_id:<6}{spot['zone']:<14}{spot['status']:<11}"
+              f"{spot['student_id']:<13}{group}")
 
 
 def check_in(spots):
-    """A student claims a free spot."""
+    """
+    A student claims a free spot.
+    In the Group Zone the student is the group leader and also says
+    how many people are in the group.
+    """
     student_id = ask_student_id()
     if student_id is None:
         return
@@ -209,13 +297,27 @@ def check_in(spots):
         return
 
     spot = spots[spot_id]
+    group_size = ""
+    if spot["zone"] == GROUP_ZONE:
+        group_size = ask_whole_number(
+            f"Group size, including you ({MIN_GROUP_SIZE} to {MAX_GROUP_SIZE}): ",
+            MIN_GROUP_SIZE, MAX_GROUP_SIZE)
+        if group_size is None:
+            return                          # invalid size: spot stays free
+        group_size = str(group_size)
+
     spot["status"] = "occupied"
     spot["student_id"] = student_id
     spot["checkin_time"] = time_to_text(now())
     spot["break_start"] = ""
     spot["flag_time"] = ""
+    spot["group_size"] = group_size
     log_event(student_id, spot_id, spot["zone"], "checkin")
-    print(f"Success! Student {student_id} checked in to spot {spot_id}.")
+    if group_size == "":
+        print(f"Success! Student {student_id} checked in to spot {spot_id}.")
+    else:
+        print(f"Success! Student {student_id} checked in to spot {spot_id} "
+              f"with a group of {group_size}.")
 
 
 def step_away(spots):
@@ -261,6 +363,7 @@ def free_spot(spot):
     spot["checkin_time"] = ""
     spot["break_start"] = ""
     spot["flag_time"] = ""
+    spot["group_size"] = ""
 
 
 # ------------------------------------------------------------
@@ -373,7 +476,7 @@ def usage_report():
     hour_count = {}
     zone_count = {}
     open_stays = {}      # (student, spot) -> time the stay started
-    stay_minutes = []    # length of every finished stay
+    stay_minutes = []    # length of every finished stay (check-in to check-out/release)
     flagged = 0
     released = 0
 
@@ -396,7 +499,7 @@ def usage_report():
                     released += 1
             elif action == "flagged":
                 flagged += 1
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, TypeError):
         print("Error: usage_log.csv contains bad data.")
         return
 
@@ -412,7 +515,9 @@ def usage_report():
         lines.append("Top 3 hours:     " + ", ".join(top3))
     if len(stay_minutes) > 0:
         average = sum(stay_minutes) / len(stay_minutes)
-        lines.append(f"Average stay:    {int(average // 60)} h {int(average % 60)} min")
+        # Average stay counts the whole visit, so break time is included.
+        lines.append(f"Average stay:    {int(average // 60)} h {int(average % 60)} min "
+                     "(includes breaks)")
     else:
         lines.append("Average stay:    not enough data")
     lines.append(f"Spots flagged:   {flagged}")
@@ -433,19 +538,37 @@ def advance_clock():
     """DEMO ONLY: move the program's clock forward so you do not have to wait."""
     if not staff_login():
         return
-    text = input("Advance the clock by how many minutes? ").strip()
-    if not text.isdigit():
-        print("Error: Please enter a whole number.")
+    minutes = ask_whole_number("Advance the clock by how many minutes? ", 0)
+    if minutes is None:
         return
-    settings["clock_offset"] += int(text)
-    print(f"Clock moved forward {text} minutes. Program time is now "
+    settings["clock_offset"] += minutes
+    print(f"Clock moved forward {minutes} minutes. Program time is now "
           + time_to_text(now()) + ".")
+    print("(Events logged from now on use this shifted demo time.)")
+
+
+def change_settings():
+    """Staff option: change the break limit and the grace period."""
+    if not staff_login():
+        return
+    print(f"Current break limit:  {settings['break_limit']} minutes")
+    print(f"Current grace period: {settings['grace_period']} minutes")
+    new_break = ask_whole_number("New break limit in minutes (at least 1): ", 1)
+    if new_break is None:
+        return
+    new_grace = ask_whole_number("New grace period in minutes (0 or more): ", 0)
+    if new_grace is None:
+        return
+    settings["break_limit"] = new_break      # change only after BOTH are valid
+    settings["grace_period"] = new_grace
+    print(f"Settings updated: break limit {new_break} min, grace period {new_grace} min.")
 
 
 # ------------------------------------------------------------
 #  MAIN PROGRAM
 # ------------------------------------------------------------
 def show_menu():
+    """Print the main menu with all the options."""
     print("\n==============================")
     print("        LRC SEATSYNC")
     print("==============================")
@@ -459,9 +582,11 @@ def show_menu():
     print("8. Usage report               (staff)")
     print("9. Exit")
     print("10. Advance clock             (demo, staff)")
+    print("11. Change break/grace limits (staff)")
 
 
 def main():
+    """Load the spots, then show the menu and run the chosen option until Exit."""
     spots = load_spots()
     if spots is None:
         return                      # file problem: stop safely
@@ -489,6 +614,8 @@ def main():
             usage_report()
         elif choice == "10":
             advance_clock()
+        elif choice == "11":
+            change_settings()
         elif choice == "9":
             save_spots(spots)
             print("Data saved. Goodbye!")
@@ -499,4 +626,7 @@ def main():
         save_spots(spots)           # save after every action
 
 
-main()
+# Run the program only when this file is started directly,
+# not when it is imported (for example by a test script).
+if __name__ == "__main__":
+    main()
