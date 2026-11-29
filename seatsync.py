@@ -626,7 +626,6 @@ def main():
         save_spots(spots)           # save after every action
 
 
-# Run the program only when this file is started directly,
-# not when it is imported (for example by a test script).
+
 if __name__ == "__main__":
     main()
